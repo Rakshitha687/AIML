@@ -1,0 +1,111 @@
+import math
+import statistics
+from typing import List, Dict
+
+# Event schema: {"type": "keydown"|"keyup", "timestamp": float, "key": str, "code": str}
+
+def _pair_key_events(events: List[Dict]) -> List[float]:
+    """Compute dwell times (key hold durations)."""
+    keydown_map = {}
+    dwell_times = []
+    for evt in events:
+        if evt.get("type") == "keydown":
+            keydown_map[evt.get("code")] = evt.get("timestamp", 0.0)
+        elif evt.get("type") == "keyup":
+            start = keydown_map.pop(evt.get("code"), None)
+            if start is not None:
+                dwell_times.append(max(evt.get("timestamp", 0.0) - start, 0.0))
+    return dwell_times
+
+
+def _flight_times(events: List[Dict]) -> List[float]:
+    """Compute flight times between consecutive keydowns."""
+    keydown_ts = [evt.get("timestamp", 0.0) for evt in events if evt.get("type") == "keydown"]
+    flights = []
+    for i in range(1, len(keydown_ts)):
+        flights.append(max(keydown_ts[i] - keydown_ts[i - 1], 0.0))
+    return flights
+
+
+def _safe_stats(values: List[float]):
+    if not values:
+        return 0.0, 0.0
+    if len(values) == 1:
+        return values[0], 0.0
+    return statistics.mean(values), statistics.pstdev(values)
+
+
+def extract_features(events: List[Dict]) -> Dict[str, float]:
+    """Convert raw keystroke timing events into high-granularity biometric features."""
+    if not events:
+        return {
+            "dwell_mean": 0.0,
+            "dwell_std": 0.0,
+            "dwell_median": 0.0,
+            "flight_mean": 0.0,
+            "flight_std": 0.0,
+            "flight_median": 0.0,
+            "total_time": 0.0,
+            "key_count": 0.0,
+            "cadence": 0.0,
+            "rhythm_consistency": 0.0,
+            "pressure_variance": 0.0,
+        }
+
+    events_sorted = sorted(events, key=lambda x: x.get("timestamp", 0.0))
+    dwell_times = _pair_key_events(events_sorted)
+    flight_times = _flight_times(events_sorted)
+
+    dwell_mean, dwell_std = _safe_stats(dwell_times)
+    flight_mean, flight_std = _safe_stats(flight_times)
+    
+    # Median values (capture distribution shape and outliers)
+    dwell_median = statistics.median(dwell_times) if dwell_times else 0.0
+    flight_median = statistics.median(flight_times) if flight_times else 0.0
+
+    first_ts = events_sorted[0].get("timestamp", 0.0)
+    last_ts = events_sorted[-1].get("timestamp", first_ts)
+    total_time = max(last_ts - first_ts, 0.0)
+
+    key_count = len([e for e in events_sorted if e.get("type") == "keydown"])
+    cadence = (key_count / total_time) if total_time > 0 else 0.0
+    
+    # Rhythm consistency: coefficient of variation (lower = more consistent typing)
+    rhythm_consistency = 0.0
+    if flight_times and flight_mean > 0:
+        rhythm_consistency = flight_std / flight_mean
+    
+    # Pressure variance: holds time variability (minute behavioral marker)
+    pressure_variance = dwell_std if dwell_std > 0 else 0.0
+
+    return {
+        "dwell_mean": dwell_mean,
+        "dwell_std": dwell_std,
+        "dwell_median": dwell_median,
+        "flight_mean": flight_mean,
+        "flight_std": flight_std,
+        "flight_median": flight_median,
+        "total_time": total_time,
+        "key_count": float(key_count),
+        "cadence": cadence,
+        "rhythm_consistency": rhythm_consistency,
+        "pressure_variance": pressure_variance,
+    }
+
+
+def feature_vector(feature_map: Dict[str, float]) -> List[float]:
+    """Convert feature map to ordered 11-dim vector for ML model."""
+    ordered_keys = [
+        "dwell_mean",
+        "dwell_std",
+        "dwell_median",
+        "flight_mean",
+        "flight_std",
+        "flight_median",
+        "total_time",
+        "key_count",
+        "cadence",
+        "rhythm_consistency",
+        "pressure_variance",
+    ]
+    return [float(feature_map.get(k, 0.0)) for k in ordered_keys]
